@@ -3,6 +3,9 @@ ClimaUtilities.jl Release Notes
 
 main
 ------
+
+v0.1.36
+------
 ### Features
 
 - Add the `time_transform` keyword argument to `NCFileReader`. This can be used
