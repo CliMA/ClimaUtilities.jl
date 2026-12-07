@@ -636,4 +636,7 @@ end
         @test getfield(TimeVaryingInputs, name) === getfield(IM, name)
     end
     @test TimeVaryingInputs.NearestNeighbor() == IM.NearestNeighbor(IM.Throw())
+    @test TimeVaryingInputs.extrapolation_bc(
+        TimeVaryingInputs.LinearInterpolation(IM.Periodic()),
+    ) == IM.Periodic()
 end

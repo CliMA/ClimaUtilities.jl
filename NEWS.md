@@ -14,6 +14,12 @@ main
   `NearestNeighbor`, `Throw`, `Flat`, and `Linear` are defined in the new
   `InterpolationMethods` module. They are still available from
   `TimeVaryingInputs`.
+- Add `StencilRegridder`, a regridder that only needs `ClimaCore`. It
+  interpolates with one-dimensional stencils as a broadcast on the device of the
+  target space, keeps the input data in its own element type (e.g., `Int8` for
+  masks), and does not build an interpolant. Each dimension has its own
+  interpolation method and boundary condition from `InterpolationMethods`,
+  which adds the spatial boundary condition `Periodic`.
 
 ### Bug fixes
 

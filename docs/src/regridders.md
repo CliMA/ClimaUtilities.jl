@@ -4,7 +4,7 @@ Simulations often need to import external data directly onto the computational
 grid. The `Regridders` module implements different schemes to accomplish this
 goal.
 
-Currently, `Regridders` comes with two implementations:
+Currently, `Regridders` comes with three implementations:
 1. `TempestRegridder` uses
    [TempestRemap](https://github.com/ClimateGlobalChange/tempestremap) (through
    `ClimaCoreTempestRemap`) to perform conservative interpolation onto lat-long
@@ -14,6 +14,10 @@ Currently, `Regridders` comes with two implementations:
    [Interpolations.jl](https://github.com/JuliaMath/Interpolations.jl) to
    perform non-conservative linear interpolation onto lat-long(-z) and x-y-z grids.
    `InterpolationsRegridder` works directly with data.
+3. `StencilRegridder` performs the same non-conservative interpolation as
+   `InterpolationsRegridder` with one-dimensional stencils, on the device of the
+   target space. `StencilRegridder` works directly with data and only needs
+   `ClimaCore`.
 
 !!! note
 
@@ -115,10 +119,56 @@ interpolated_data = Regridders.InterpolationsRegridder(reg, data, dimensions)
 interpolated_2data = Regridders.InterpolationsRegridder(reg, 2 .* data, dimensions)
 ```
 
+## [`StencilRegridder`](@id stencil_regridder)
+
+> This extension is loaded when loading `ClimaCore`
+
+`StencilRegridder` interpolates gridded data onto LatLong, LatLongZ, XYZ, and Z
+spaces. Along each dimension, it finds the neighbors of each target point and
+their weights (a one-dimensional stencil), and it computes the weighted sum of
+the data at the corners of the stencils. This is a broadcast over the target
+space, so it runs on GPUs. The input data is copied to the GPU with its own
+element type (e.g., `Int8` for masks), and is converted to the floating-point
+type of the space in the weighted sum.
+
+A `StencilRegridder` is constructed for the dimensions of the input data and for
+its element type and size, and `regrid` takes only the data. Data with another
+element type or size is an error.
+
+Each dimension has its own interpolation method and boundary condition, chosen
+from `LinearInterpolation` and `NearestNeighbor`, and `Throw`, `Flat`, `Linear`,
+and `Periodic` (from `ClimaUtilities.InterpolationMethods`, the same objects as
+`TimeVaryingInputs.LinearInterpolation`, and so on). The defaults are the same
+as for `InterpolationsRegridder`: linear interpolation, periodic along
+longitude, flat along latitude, x, and y, and throwing an error along z.
+
+### Example
+
+Assuming `target_space` is a `ClimaCore` 2D spherical field, and the input is a
+land-sea mask stored as `Int8`, which we want to interpolate with nearest
+neighbors.
+```julia
+import ClimaUtilities.Regridders
+import ClimaUtilities.InterpolationMethods: NearestNeighbor, Periodic, Flat
+import ClimaCore
+# Loading ClimaCore automatically loads StencilRegridder
+
+lon = collect(-179.5:1:179.5)
+lat = collect(-89.5:1:89.5)
+mask = rand(Int8[0, 1], length(lon), length(lat))
+
+interpolation_method = (NearestNeighbor(Periodic()), NearestNeighbor(Flat()))
+reg = Regridders.StencilRegridder(target_space, mask, (lon, lat); interpolation_method)
+
+regridded_mask = Regridders.regrid(reg, mask)
+```
+
 ## API
 
 ```@docs
 ClimaUtilities.Regridders.TempestRegridder
 ClimaUtilities.Regridders.InterpolationsRegridder
+ClimaUtilities.Regridders.StencilRegridder
 ClimaUtilities.Regridders.regrid
+ClimaUtilities.InterpolationMethods.Periodic
 ```

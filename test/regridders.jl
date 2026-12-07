@@ -2,6 +2,8 @@ using Test
 
 import ClimaUtilities
 import ClimaUtilities: Regridders, DataHandling
+import ClimaUtilities.InterpolationMethods:
+    LinearInterpolation, NearestNeighbor, Throw, Flat, Linear, Periodic
 import NCDatasets
 import ClimaCore
 import ClimaComms
@@ -637,5 +639,241 @@ end
         regridded_min = minimum(regridded_field)
         @test original_max >= regridded_max
         @test original_min <= regridded_min
+    end
+end
+
+@testset "StencilRegridder" begin
+    to_intp(::LinearInterpolation) = Interpolations.Linear()
+    to_intp(::NearestNeighbor) = Interpolations.Constant()
+    to_intp(::Throw) = Interpolations.Throw()
+    to_intp(::Flat) = Interpolations.Flat()
+    to_intp(::Linear) = Interpolations.Line()
+    to_intp(::Periodic) = Interpolations.Periodic()
+
+    # Regrid with StencilRegridder and with the equivalent InterpolationsRegridder
+    function test_matches_interpolations(space, data, dims, methods; kwargs...)
+        stencil_reg = Regridders.StencilRegridder(
+            space,
+            data,
+            dims;
+            interpolation_method = methods,
+            kwargs...,
+        )
+        intp_reg = Regridders.InterpolationsRegridder(
+            space;
+            interpolation_method = to_intp(first(methods)),
+            extrapolation_bc = map(m -> to_intp(m.extrapolation_bc), methods),
+            kwargs...,
+        )
+        stencil = parent(Regridders.regrid(stencil_reg, data))
+        intp = parent(Regridders.regrid(intp_reg, data, dims))
+        FT = eltype(stencil)
+        if first(methods) isa NearestNeighbor
+            @test stencil == intp
+        else
+            @test maximum(abs.(stencil .- intp)) <=
+                  20 * eps(FT) * maximum(abs, intp)
+        end
+    end
+
+    lon, lat = collect(-180.0:10:180), collect(-90.0:10:90)
+    z = collect(0.0:0.1:1.0)
+    # Partial coverage of the target domain to test extrapolation
+    lon_in, lat_in, z_in =
+        collect(-170.0:7:170), collect(-80.0:9:80), collect(0.2:0.15:0.8)
+    cell_lon = collect(5.0:10:355)
+    data_types = (Int8, Float32, Float64)
+    rand_data(T, dims) = rand(T, map(length, dims))
+
+    for FT in (Float32, Float64)
+        spaces = make_spherical_space(FT; context)
+        hspace, hybrid = spaces.horizontal, spaces.hybrid
+        surface = ClimaCore.Spaces.level(hybrid, 1)
+        box = make_box_space(FT; context)
+        zspace = make_z_only_space(FT; context)
+
+        for M in (LinearInterpolation, NearestNeighbor), T in data_types
+            # LatLong
+            for (dims, bcs) in (
+                ((lon, lat), (Periodic(), Flat())),
+                ((lon_in, lat_in), (Periodic(), Flat())),
+                ((lon_in, lat_in), (Linear(), Flat())),
+                ((lon_in, lat_in), (Flat(), Periodic())),
+                ((lon, lat), (Throw(), Throw())),
+                ((cell_lon, lat_in), (Periodic(), Flat())),
+            )
+                data = rand_data(T, dims)
+                test_matches_interpolations(hspace, data, dims, map(M, bcs))
+            end
+
+            # LatLongZ, also on a 2D space with 2D and 3D data
+            for (dims, bcs) in (
+                ((lon, lat, z), (Periodic(), Flat(), Throw())),
+                ((cell_lon, lat_in, z_in), (Periodic(), Linear(), Flat())),
+                ((lon_in, lat, z_in), (Flat(), Throw(), Linear())),
+            )
+                data = rand_data(T, dims)
+                test_matches_interpolations(hybrid, data, dims, map(M, bcs))
+                test_matches_interpolations(surface, data, dims, map(M, bcs))
+                data2D = rand_data(T, dims[1:2])
+                test_matches_interpolations(
+                    surface,
+                    data2D,
+                    dims[1:2],
+                    map(M, bcs),
+                )
+            end
+
+            # XYZ
+            x, y = collect(0.0:0.2:1.0), collect(0.1:0.1:0.9)
+            for (dims, bcs) in (
+                ((x, y, z), (Flat(), Flat(), Throw())),
+                ((x, y, z_in), (Linear(), Flat(), Flat())),
+            )
+                data = rand_data(T, dims)
+                test_matches_interpolations(box, data, dims, map(M, bcs))
+            end
+
+            # Z, with 1D and 3D data
+            for (dims, bc) in (((z,), Throw()), ((z_in,), Linear()))
+                data = rand_data(T, dims)
+                test_matches_interpolations(zspace, data, dims, (M(bc),))
+            end
+            dims = (z, lon, lat)
+            test_matches_interpolations(
+                zspace,
+                rand_data(T, dims),
+                dims,
+                (M(Throw()),);
+                dim_names = ("z", "lon", "lat"),
+            )
+        end
+
+        # Decreasing dimensions give the same values as increasing ones
+        for M in (LinearInterpolation, NearestNeighbor)
+            interpolation_method = map(M, (Periodic(), Flat(), Linear()))
+            dims = (cell_lon, lat_in, z_in)
+            data = rand_data(Float32, dims)
+            reversed = (
+                reverse(data; dims = (1, 3)),
+                (reverse(cell_lon), lat_in, reverse(z_in)),
+            )
+            increasing, decreasing =
+                map(((data, dims), reversed)) do (data, dims)
+                    reg = Regridders.StencilRegridder(
+                        hybrid,
+                        data,
+                        dims;
+                        interpolation_method,
+                    )
+                    return Regridders.regrid(reg, data)
+                end
+            @test increasing == decreasing
+        end
+
+        # Ties go to the larger coordinate: the target points are halfway between data
+        # points with values 0 and 1
+        coords = ClimaCore.Fields.coordinate_field(zspace)
+        z_target = Array(parent(coords.z))[:]
+        h = FT(2)^-8
+        z_ties = sort(vcat(z_target .- h, z_target .+ h))
+        @test all(z_target .- (z_target .- h) .== (z_target .+ h) .- z_target)
+        tie_data = Float64.(isodd.(1:length(z_ties)))
+        reg = Regridders.StencilRegridder(
+            zspace,
+            tie_data,
+            (z_ties,);
+            interpolation_method = NearestNeighbor(Throw()),
+        )
+        @test all(==(0), Array(parent(Regridders.regrid(reg, tie_data))))
+
+        # A single method is used for all the dimensions, and methods can be mixed
+        lat_only = [y for _ in lon, y in lat]
+        reg = Regridders.StencilRegridder(
+            hspace,
+            lat_only,
+            (lon, lat);
+            interpolation_method = LinearInterpolation(Flat()),
+        )
+        @test reg.interpolation_method ==
+              (LinearInterpolation(Flat()), LinearInterpolation(Flat()))
+        data = rand_data(Int8, (lon, lat, z))
+        reg = Regridders.StencilRegridder(hybrid, data, (lon, lat, z))
+        @test reg.interpolation_method == (
+            LinearInterpolation(Periodic()),
+            LinearInterpolation(Flat()),
+            LinearInterpolation(Throw()),
+        )
+        mixed = Regridders.StencilRegridder(
+            hspace,
+            lat_only,
+            (lon, lat);
+            interpolation_method = (
+                NearestNeighbor(Periodic()),
+                LinearInterpolation(Flat()),
+            ),
+        )
+        regridded = Regridders.regrid(mixed, lat_only)
+        target_lat = ClimaCore.Fields.coordinate_field(hspace).lat
+        @test maximum(abs.(regridded .- target_lat)) <= 1e-3
+
+        # Linear extrapolation along several dimensions is multilinear
+        x, y = collect(0.2:0.1:0.8), collect(0.3:0.2:0.7)
+        xy = [a * b for a in x, b in y, _ in z]
+        multilinear = Regridders.StencilRegridder(
+            box,
+            xy,
+            (x, y, z);
+            interpolation_method = (
+                LinearInterpolation(Linear()),
+                LinearInterpolation(Linear()),
+                LinearInterpolation(Flat()),
+            ),
+        )
+        regridded = Regridders.regrid(multilinear, xy)
+        box_coords = ClimaCore.Fields.coordinate_field(box)
+        @test maximum(abs.(regridded .- box_coords.x .* box_coords.y)) <=
+              100 * eps(FT)
+
+        # regrid! writes the same values as regrid
+        dest = ClimaCore.Fields.zeros(hybrid)
+        Regridders.regrid!(dest, reg, data)
+        @test dest == Regridders.regrid(reg, data)
+
+        # Errors
+        @test_throws "constructed for data" Regridders.regrid(
+            reg,
+            Float32.(data),
+        )
+        @test_throws "constructed for data" Regridders.regrid(
+            reg,
+            rand_data(Int8, (lon, lat, z_in)),
+        )
+        @test_throws "The data has size" Regridders.StencilRegridder(
+            hybrid,
+            data,
+            (lon, lat, z_in),
+        )
+        @test_throws DomainError Regridders.StencilRegridder(
+            hybrid,
+            rand_data(Float64, (lon, lat, z_in)),
+            (lon, lat, z_in),
+        )
+        @test_throws "monotonically" Regridders.StencilRegridder(
+            zspace,
+            rand_data(Float64, (z,)),
+            (circshift(z, 1),),
+        )
+        @test_throws "StencilRegridder supports" Regridders.StencilRegridder(
+            hspace,
+            lat_only,
+            (lon, lat);
+            interpolation_method = Interpolations.Constant(),
+        )
+        @test_logs (:warn, r"dim_names not provided") Regridders.StencilRegridder(
+            zspace,
+            rand_data(Float64, (lon, lat, z)),
+            (lon, lat, z),
+        )
     end
 end

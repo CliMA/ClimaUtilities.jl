@@ -1,7 +1,8 @@
 """
     InterpolationMethods
 
-Interpolation methods and boundary conditions for the `TimeVaryingInputs`.
+Interpolation methods and boundary conditions shared by the `TimeVaryingInputs` (along time)
+and the `StencilRegridder` (along space).
 
 These objects are also available from `TimeVaryingInputs` (e.g.,
 `TimeVaryingInputs.LinearInterpolation`).
@@ -55,6 +56,21 @@ For example, if the data is defined at z = 0, 1, and 2, extrapolating at z = 3 c
 the line through the values at z = 1 and z = 2.
 """
 struct Linear <: AbstractInterpolationBoundaryMethod end
+
+"""
+    Periodic
+
+Repeat the data periodically along a spatial dimension.
+
+The period is the span of the coordinates, so the first and last points are identified.
+Longitudes that are equispaced and span 360 degrees when one spacing is added (e.g.,
+`0.5:1:359.5`) are treated as the centers of cells: the period is 360 degrees, and values
+between the last and the first points are interpolated across the seam.
+
+`Periodic` is a spatial boundary condition, used by the `StencilRegridder`. For periodic
+time, see `TimeVaryingInputs.PeriodicCalendar`.
+"""
+struct Periodic <: AbstractInterpolationBoundaryMethod end
 
 """
     extrapolation_bc(aim::AbstractInterpolationMethod)
