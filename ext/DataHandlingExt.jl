@@ -179,12 +179,14 @@ everything more type stable.)
 
 - `start_date`: Calendar date corresponding to the start of the simulation.
 - `regridder_type`: What type of regridding to perform. Currently, the ones implemented are
-                    `:TempestRegridder` (using `TempestRemap`) and
-                    `:InterpolationsRegridder` (using `Interpolations.jl`). `TempestRemap`
+                    `:TempestRegridder` (using `TempestRemap`),
+                    `:InterpolationsRegridder` (using `Interpolations.jl`), and
+                    `:StencilRegridder` (using only `ClimaCore`). `TempestRemap`
                     regrids everything ahead of time and saves the result to HDF5 files.
-                    `Interpolations.jl` is online and GPU compatible but not conservative.
-                    If the regridder type is not specified by the user, and multiple are
-                    available, the default `:InterpolationsRegridder` regridder is used.
+                    `Interpolations.jl` and `StencilRegridder` are online and GPU
+                    compatible but not conservative. If the regridder type is not
+                    specified by the user, and multiple are available, the default
+                    `:InterpolationsRegridder` regridder is used.
 - `cache_max_size`: Maximum number of regridded fields to store in the cache. If the cache
                     is full, the least recently used field is removed.
 - `regridder_kwargs`: Additional keywords to be passed to the constructor of the regridder.
@@ -313,6 +315,13 @@ function DataHandling.DataHandler(
     dim_names = first(values(file_readers)).dim_names
     regridder_args = ()
 
+    # Preallocate space for each variable to be read
+    one_date = isempty(available_dates) ? () : (first(available_dates),)
+    preallocated_read_data = Dict(
+        varname => read(file_readers[varname], one_date...) for
+        varname in varnames
+    )
+
     if regridder_type == :TempestRegridder
         # TempestRegridder does not currently have the capability to regrid 3D
         # fields, so we check that the input space is not 3D
@@ -362,6 +371,13 @@ function DataHandling.DataHandler(
         regridder_args = (target_space,)
         regridder_kwargs =
             merge((; dim_increasing, dim_names), regridder_kwargs)
+    elseif regridder_type == :StencilRegridder
+        # StencilRegridder only regrids data with this element type and size
+        data = compose_function(
+            (preallocated_read_data[varname] for varname in varnames)...,
+        )
+        regridder_args = (target_space, data, dimensions)
+        regridder_kwargs = merge((; dim_names), regridder_kwargs)
     end
 
     RegridderConstructor = getfield(Regridders, regridder_type)
@@ -373,13 +389,6 @@ function DataHandling.DataHandler(
             max_size = cache_max_size,
         )
 
-
-    # Preallocate space for each variable to be read
-    one_date = isempty(available_dates) ? () : (first(available_dates),)
-    preallocated_read_data = Dict(
-        varname => read(file_readers[varname], one_date...) for
-        varname in varnames
-    )
 
     return DataHandler(
         file_readers,
@@ -606,7 +615,7 @@ function DataHandling.regridded_snapshot(
             else
                 regrid_args = (date,)
             end
-        elseif regridder_type == :InterpolationsRegridder
+        elseif regridder_type in (:InterpolationsRegridder, :StencilRegridder)
 
             # Read input data from each file, maintaining order, and apply composing function
             # In the case of a single input variable, it will remain unchanged
@@ -623,7 +632,10 @@ function DataHandling.regridded_snapshot(
                     varname in varnames
                 )...,
             )
-            regrid_args = (data_composed, data_handler.dimensions)
+            # StencilRegridder gets the dimensions at construction
+            regrid_args =
+                regridder_type == :StencilRegridder ? (data_composed,) :
+                (data_composed, data_handler.dimensions)
         else
             error("Invalid regridder type")
         end

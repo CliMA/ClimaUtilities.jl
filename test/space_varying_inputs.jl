@@ -1,7 +1,9 @@
 using Test
 
 import ClimaUtilities
+import ClimaUtilities.InterpolationMethods as IM
 using Dates
+using Artifacts
 
 using ClimaUtilities.SpaceVaryingInputs: SpaceVaryingInput
 import ClimaUtilities.FileReaders: DataSource
@@ -188,5 +190,35 @@ end
             [DataSource(file_a, "ta")],
             make_box_space(FT),
         )
+    end
+end
+
+@testset "SpaceVaryingInput with StencilRegridder" begin
+    path = joinpath(
+        artifact"era5_static_example",
+        "era5_t2m_sp_u10n_20210101_static.nc",
+    )
+    nearest = (IM.NearestNeighbor(IM.Periodic()), IM.NearestNeighbor(IM.Flat()))
+    for FT in (Float32, Float64)
+        target_space = make_spherical_space(FT; context).horizontal
+        sp_input(regridder_type, regridder_kwargs = ()) = SpaceVaryingInput(
+            path,
+            "sp",
+            target_space;
+            regridder_type,
+            regridder_kwargs,
+        )
+        linear_intp = sp_input(:InterpolationsRegridder)
+        linear_stencil = sp_input(:StencilRegridder)
+        @test maximum(abs.(linear_intp .- linear_stencil)) <=
+              20 * eps(FT) * maximum(abs, linear_intp)
+
+        nearest_intp = sp_input(
+            :InterpolationsRegridder,
+            (; interpolation_method = Constant()),
+        )
+        nearest_stencil =
+            sp_input(:StencilRegridder, (; interpolation_method = nearest))
+        @test nearest_intp == nearest_stencil
     end
 end

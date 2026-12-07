@@ -717,3 +717,35 @@ end
         close(input_shifted)
     end
 end
+
+@testset "InterpolatingTimeVaryingInput23D with StencilRegridder" begin
+    PATH = joinpath(artifact"era5_example", "era5_t2m_sp_u10n_20210101.nc")
+    for FT in (Float32, Float64)
+        target_space = make_spherical_space(FT; context).horizontal
+        for method in (
+            TimeVaryingInputs.LinearInterpolation(),
+            TimeVaryingInputs.NearestNeighbor(),
+        )
+            regridder_types = (:InterpolationsRegridder, :StencilRegridder)
+            inputs = map(regridder_types) do regridder_type
+                return TimeVaryingInputs.TimeVaryingInput(
+                    PATH,
+                    "u10n",
+                    target_space;
+                    start_date = Dates.DateTime(2021, 1, 1, 1),
+                    regridder_type,
+                    method,
+                )
+            end
+            dests = map(_ -> Fields.zeros(target_space), inputs)
+            for t in (0.0, 1800.0, 3600.0)
+                foreach(dests, inputs) do dest, input
+                    TimeVaryingInputs.evaluate!(dest, input, t)
+                end
+                @test maximum(abs.(dests[1] .- dests[2])) <=
+                      20 * eps(FT) * maximum(abs, dests[1])
+            end
+            foreach(close, inputs)
+        end
+    end
+end

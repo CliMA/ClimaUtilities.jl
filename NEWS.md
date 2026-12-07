@@ -19,7 +19,9 @@ main
   target space, keeps the input data in its own element type (e.g., `Int8` for
   masks), and does not build an interpolant. Each dimension has its own
   interpolation method and boundary condition from `InterpolationMethods`,
-  which adds the spatial boundary condition `Periodic`.
+  which adds the spatial boundary condition `Periodic`. `DataHandler`,
+  `SpaceVaryingInput`, and `TimeVaryingInput` use it with
+  `regridder_type = :StencilRegridder`.
 
 ### Bug fixes
 

@@ -4,6 +4,8 @@ using Test
 
 import ClimaUtilities
 import ClimaUtilities.DataHandling
+import ClimaUtilities.InterpolationMethods:
+    LinearInterpolation, NearestNeighbor, Periodic, Flat
 
 import ClimaCore
 import ClimaComms
@@ -664,4 +666,94 @@ end
         @test DataHandling.available_dates(data_handler) == available_dates
         close(data_handler)
     end
+end
+
+@testset "DataHandler with StencilRegridder" begin
+    # Regridded snapshots at `dates` (nothing for static data) with each regridder type
+    function snapshots(
+        path,
+        varnames,
+        target_space,
+        dates;
+        intp_kwargs = (),
+        stencil_kwargs = (),
+        compose_function = identity,
+    )
+        types_kwargs = (
+            (:InterpolationsRegridder, intp_kwargs),
+            (:StencilRegridder, stencil_kwargs),
+        )
+        return map(types_kwargs) do (regridder_type, regridder_kwargs)
+            data_handler = DataHandling.DataHandler(
+                path,
+                varnames,
+                target_space;
+                start_date = DateTime(2021, 1, 1),
+                regridder_type,
+                regridder_kwargs,
+                compose_function,
+            )
+            fields = map(dates) do date
+                return isnothing(date) ?
+                       DataHandling.regridded_snapshot(data_handler) :
+                       DataHandling.regridded_snapshot(data_handler, date)
+            end
+            close(data_handler)
+            return fields
+        end
+    end
+
+    static_path = joinpath(
+        artifact"era5_static_example",
+        "era5_t2m_sp_u10n_20210101_static.nc",
+    )
+    time_path = joinpath(artifact"era5_example", "era5_t2m_sp_u10n_20210101.nc")
+    dates = (DateTime(2021, 1, 1, 0), DateTime(2021, 1, 1, 1))
+    for FT in (Float32, Float64)
+        target_space = make_spherical_space(FT; context).horizontal
+        for (path, varnames, compose_function, dates) in (
+            (static_path, ["sp"], identity, (nothing,)),
+            (static_path, ["sp", "t2m"], (x, y) -> x + y, (nothing,)),
+            (time_path, ["u10n"], identity, dates),
+        )
+            intp, stencil =
+                snapshots(path, varnames, target_space, dates; compose_function)
+            for (a, b) in zip(intp, stencil)
+                @test maximum(abs.(a .- b)) <= 20 * eps(FT) * maximum(abs, a)
+            end
+        end
+
+        # Nearest neighbor, as used for masks
+        intp, stencil = snapshots(
+            static_path,
+            ["sp"],
+            target_space,
+            (nothing,);
+            intp_kwargs = (; interpolation_method = Intp.Constant()),
+            stencil_kwargs = (;
+                interpolation_method = (
+                    NearestNeighbor(Periodic()),
+                    NearestNeighbor(Flat()),
+                )
+            ),
+        )
+        @test only(intp) == only(stencil)
+    end
+
+    # Files with decreasing dimensions
+    target_space = make_spherical_space(Float64; context).hybrid
+    interpolation_method = LinearInterpolation(Flat())
+    sorted, reversed = map(("sorted_dims.nc", "reversed_dims.nc")) do file
+        data_handler = DataHandling.DataHandler(
+            joinpath(@__DIR__, "test_data", file),
+            ["test_var"],
+            target_space;
+            regridder_type = :StencilRegridder,
+            regridder_kwargs = (; interpolation_method),
+        )
+        field = DataHandling.regridded_snapshot(data_handler)
+        close(data_handler)
+        return field
+    end
+    @test reversed == sorted
 end

@@ -142,6 +142,10 @@ and `Periodic` (from `ClimaUtilities.InterpolationMethods`, the same objects as
 as for `InterpolationsRegridder`: linear interpolation, periodic along
 longitude, flat along latitude, x, and y, and throwing an error along z.
 
+`StencilRegridder` is not the default regridder, so it has to be requested with
+`regridder_type = :StencilRegridder` when constructing a `DataHandler`,
+`SpaceVaryingInput`, or `TimeVaryingInput`.
+
 ### Example
 
 Assuming `target_space` is a `ClimaCore` 2D spherical field, and the input is a
