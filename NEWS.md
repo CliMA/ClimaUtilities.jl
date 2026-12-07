@@ -10,6 +10,10 @@ main
   NetCDF files. It can be passed to `DataHandler` and `TimeVaryingInput` through
   `file_reader_kwargs`. The keyword argument `time_transform` is not supported
   with `TempestRegridder`.
+- The interpolation methods and boundary conditions `LinearInterpolation`,
+  `NearestNeighbor`, `Throw`, `Flat`, and `Linear` are defined in the new
+  `InterpolationMethods` module. They are still available from
+  `TimeVaryingInputs`.
 
 ### Bug fixes
 

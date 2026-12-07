@@ -4,6 +4,7 @@ include("Utils.jl")
 include("TimeManager.jl")
 include("DataStructures.jl")
 include("FileReaders.jl")
+include("InterpolationMethods.jl")
 include("Regridders.jl")
 include("DataHandling.jl")
 

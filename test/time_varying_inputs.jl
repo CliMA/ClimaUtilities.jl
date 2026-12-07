@@ -620,3 +620,20 @@ end
         center_space,
     )
 end
+
+@testset "Interpolation methods shared with Regridders" begin
+    IM = ClimaUtilities.InterpolationMethods
+    for name in (
+        :AbstractInterpolationMethod,
+        :AbstractInterpolationBoundaryMethod,
+        :Throw,
+        :Flat,
+        :Linear,
+        :NearestNeighbor,
+        :LinearInterpolation,
+        :extrapolation_bc,
+    )
+        @test getfield(TimeVaryingInputs, name) === getfield(IM, name)
+    end
+    @test TimeVaryingInputs.NearestNeighbor() == IM.NearestNeighbor(IM.Throw())
+end
