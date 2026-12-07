@@ -250,7 +250,7 @@ function Regridders.regrid(regridder::InterpolationsRegridder, data, dimensions)
 
     # Make a spline
     itp = Intp.extrapolate(
-        Intp.interpolate(
+        Intp.interpolate!(
             dimensions_FT,
             FT.(data_transformed),
             Intp.Gridded(regridder.interpolation_method),
@@ -323,8 +323,9 @@ function Regridders.regrid!(
         push!(lon, last(lon) + dlon)
     end
 
+    # Gridded interpolation only reads data, so it is safe to call interpolate!
     itp = Intp.extrapolate(
-        Intp.interpolate(
+        Intp.interpolate!(
             dimensions,
             data,
             Intp.Gridded(regridder.interpolation_method),
