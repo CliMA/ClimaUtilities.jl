@@ -279,6 +279,73 @@ end
     end
 end
 
+@testset "NCFileReader with multiple files" begin
+    FileReaders.close_all_ncfiles()
+    open_ncfiles =
+        Base.get_extension(ClimaUtilities, :ClimaUtilitiesNCDatasetsExt).NCFileReaderExt.OPEN_NCFILES
+
+    data_dir = mktempdir()
+    dates = [DateTime(2000, 1, d) for d in 1:6]
+    # Make a file where myvar is 10f + t at the t-th of file_dates
+    function make_file(name, file_dates, f)
+        path = joinpath(data_dir, name)
+        NCDataset(path, "c") do nc
+            defVar(nc, "lon", [0.0, 1.0], ("lon",))
+            defVar(nc, "time", file_dates, ("time",))
+            values = [10.0f + t for _ in 1:2, t in eachindex(file_dates)]
+            defVar(nc, "myvar", values, ("lon", "time"))
+        end
+        return path
+    end
+    # Files with 1, 3 and 2 dates
+    paths = [
+        make_file("multi_$f.nc", dates[range], f) for
+        (f, range) in enumerate((1:1, 2:4, 5:6))
+    ]
+    myvar = [11.0, 21.0, 22.0, 23.0, 31.0, 32.0]
+
+    reader = FileReaders.NCFileReader(paths, "myvar")
+    @test FileReaders.available_dates(reader) == dates
+    @test [FileReaders.read(reader, date) for date in dates] == [[v, v] for v in myvar]
+
+    # Readers of the same files share one dataset, which stays open while one
+    # of them is open, even after failed constructions
+    kept = FileReaders.NCFileReader(paths, "myvar")
+    @test kept.dataset === reader.dataset
+    close(reader)
+    static_path = joinpath(data_dir, "multi_static.nc")
+    NCDataset(static_path, "c") do nc
+        defVar(nc, "lon", [0.0, 1.0], ("lon",))
+        defVar(nc, "myvar", [1.0, 2.0], ("lon",))
+    end
+    no_myvar_path = joinpath(data_dir, "multi_no_myvar.nc")
+    NCDataset(no_myvar_path, "c") do nc
+        defVar(nc, "lon", [0.0, 1.0], ("lon",))
+        defVar(nc, "time", [DateTime(2000, 1, 7)], ("time",))
+    end
+    @test_throws NCDatasets.NetCDFError FileReaders.NCFileReader(paths, "nope")
+    # Only the last file does not have myvar
+    @test_throws NCDatasets.NetCDFError FileReaders.NCFileReader(
+        [paths; no_myvar_path],
+        "myvar",
+    )
+    @test_throws "not sorted in time" FileReaders.NCFileReader(
+        reverse(paths),
+        "myvar",
+    )
+    @test_throws "repeated dates" FileReaders.NCFileReader(
+        [paths[1], paths[1]],
+        "myvar",
+    )
+    @test_throws "no temporal dimension" FileReaders.NCFileReader(
+        [static_path, static_path],
+        "myvar",
+    )
+    @test FileReaders.read(kept, dates[end]) == [32.0, 32.0]
+    close(kept)
+    @test isempty(open_ncfiles)
+end
+
 @testset "Shared readers of the same variable" begin
     FileReaders.close_all_ncfiles()
     PATH = joinpath(artifact"era5_example", "era5_t2m_sp_u10n_20210101.nc")
