@@ -7,6 +7,7 @@ import Dates
 import NCDatasets
 
 include("nc_common.jl")
+include("nc_multifile.jl")
 
 # We allow multiple NCFileReader to share the same underlying NCDataset. For this, we put
 # all the NCDataset into a dictionary where we keep track of them. OPEN_NCFILES is a
