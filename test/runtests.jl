@@ -41,6 +41,10 @@ end
     include("file_readers.jl")
 end
 
+@safetestset "MultiFileDataset tests" begin
+    include("nc_multifile.jl")
+end
+
 @safetestset "Regridders tests" begin
     include("regridders.jl")
 end

@@ -7,16 +7,17 @@ import Dates
 import NCDatasets
 
 include("nc_common.jl")
+include("nc_multifile.jl")
 
-# We allow multiple NCFileReader to share the same underlying NCDataset. For this, we put
-# all the NCDataset into a dictionary where we keep track of them. OPEN_NCFILES is a
+# We allow multiple NCFileReader to share the same underlying dataset. For this, we put
+# all the datasets into a dictionary where we keep track of them. OPEN_NCFILES is a
 # dictionary that maps Vector of file paths (or a single string) to a Tuple with the first
-# element being the NCDataset and the second element being a Dict counting, per variable
+# element being the dataset and the second element being a Dict counting, per variable
 # name, how many readers are currently reading that variable from the file. The dataset
 # is closed when the last reader using it is closed.
 const OPEN_NCFILES = Dict{
     Union{String, Vector{String}},
-    Tuple{NetCDFDataset, Dict{String, Int}},
+    Tuple{MultiFileDataset, Dict{String, Int}},
 }()
 
 """
@@ -32,7 +33,7 @@ struct NCFileReader{
     VSTR <: Vector{STR} where {STR <: AbstractString},
     STR2 <: AbstractString,
     DIMS <: Tuple,
-    NC <: NetCDFDataset,
+    NC <: MultiFileDataset,
     DATES <: AbstractArray{Dates.DateTime},
     PREP <: Function,
     CACHE <: DataStructures.LRUCache{Dates.DateTime, <:AbstractArray},
@@ -53,7 +54,7 @@ struct NCFileReader{
     """A vector of DateTime collecting all the available dates in the files"""
     available_dates::DATES
 
-    """NetCDF dataset opened by NCDataset. Don't forget to close the reader!"""
+    """NetCDF dataset of the files. Don't forget to close the reader!"""
     dataset::NC
 
     """Optional function that is applied to the read dataset. Useful to do unit-conversion
@@ -117,7 +118,7 @@ function FileReaders.NCFileReader(
     only_one_file = length(file_paths) == 1
 
     # If we have more than one file, we have to aggregate them
-    aggtime_kwarg = ()
+    aggdim = nothing
     if !only_one_file
         # Let's first try to identify the time dimension, if it exists. To do that, we open the
         # first dataset. We need this to aggregate multiple datasets, if data is split across
@@ -127,13 +128,7 @@ function FileReaders.NCFileReader(
             time_dims =
                 filter(is_time, NCDatasets.dimnames(first_dataset[varname]))
             if !isempty(time_dims)
-                # When loading multifile dataset using NCDatasets.jl, the NetCDF files are
-                # not kept open due to the common limitation of 1024 open files per user on
-                # Linux. However, for our use case, we will not reach this limit. Hence, we
-                # keep the files open with deferopen = false.
-                # See: https://github.com/JuliaGeo/NCDatasets.jl/issues/277
-                aggtime_kwarg =
-                    (:aggdim => first(time_dims), :deferopen => false)
+                aggdim = first(time_dims)
             else
                 error(
                     "Multiple files given, but no temporal dimension found. Combining multiple files is only possible along the temporal dimension.",
@@ -142,18 +137,11 @@ function FileReaders.NCFileReader(
         end
     end
 
-    # When we have only no time data, we have to pass this as a string
-    file_path_to_ncdataset =
-        isempty(aggtime_kwarg) ? first(file_paths) : file_paths
-
     # Get dataset from global dictionary. If not available, open the new dataset and add
     # entry to global dictionary
     # We map the collection of files to the dataset
     dataset, open_varnames = get!(OPEN_NCFILES, file_paths) do
-        (
-            NCDatasets.NCDataset(file_path_to_ncdataset; aggtime_kwarg...),
-            Dict{String, Int}(),
-        )
+        (MultiFileDataset(file_paths; aggdim), Dict{String, Int}())
     end
     _register_file!(open_varnames, varname)
 
@@ -165,7 +153,7 @@ function FileReaders.NCFileReader(
 
         time_index = -1
 
-        dim_names = NCDatasets.dimnames(dataset[varname])
+        dim_names = dimnames(dataset[varname])
 
         is_time = in(TIME_NAMES)
         time_index_vec = findall(is_time, dim_names)
@@ -212,8 +200,7 @@ function FileReaders.NCFileReader(
         else
             var = dataset[varname]
             slicer = [
-                i == time_index ? 1 : Colon() for
-                i in 1:length(NCDatasets.dimnames(var))
+                i == time_index ? 1 : Colon() for i in 1:length(dimnames(var))
             ]
             preprocess_func.(var[slicer...])
         end
@@ -384,7 +371,7 @@ function FileReaders.read!(
         var = file_reader.dataset[file_reader.varname]
         slicer = [
             i == file_reader.time_index ? index : Colon() for
-            i in 1:length(NCDatasets.dimnames(var))
+            i in 1:length(dimnames(var))
         ]
         file_reader.preprocess_func.(var[slicer...])
     end

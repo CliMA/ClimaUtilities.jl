@@ -4,6 +4,13 @@ ClimaUtilities.jl Release Notes
 main
 ------
 
+v0.1.37
+------
+### Minor additions
+
+- `NCFileReader`, and so `DataHandler` and `TimeVaryingInput`, reads data
+  from files faster, especially when the data is split across many files.
+
 v0.1.36
 ------
 ### Features
