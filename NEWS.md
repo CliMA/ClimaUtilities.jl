@@ -3,6 +3,9 @@ ClimaUtilities.jl Release Notes
 
 main
 ------
+
+v0.1.37
+------
 ### Minor additions
 
 - `NCFileReader`, and so `DataHandler` and `TimeVaryingInput`, reads data
