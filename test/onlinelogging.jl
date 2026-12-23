@@ -17,6 +17,9 @@ import ClimaUtilities.OnlineLogging:
         step::Any
     end
 
+    # Make `elapsed` seconds pass for `wt` without sleeping
+    rewind_wall_clock!(wt, elapsed) = wt.t_wall_last[] -= elapsed
+
     @testset "WallTimeInfo default args" begin
         wt = WallTimeInfo()
         @test wt.n_calls[] == 0
@@ -49,12 +52,10 @@ import ClimaUtilities.OnlineLogging:
             t = 3.0,
             step = 3,
         )
-        t1 = time()
-        sleep(0.1)
+        rewind_wall_clock!(wt, 10)
         _update!(wt, integrator)
-        t2 = time()
         @test wt.n_calls[] == 3
-        @test wt.∑Δt_wall[] ≈ 1.5 * (t2 - t1) atol = 0.075
+        @test wt.∑Δt_wall[] ≈ 1.5 * 10 rtol = 0.1
         @test wt.t_simulation_last[] == 3.0
 
         # Fourth call (normal update)
@@ -64,12 +65,10 @@ import ClimaUtilities.OnlineLogging:
             t = 8.0,
             step = 8,
         )
-        t1 = time()
-        sleep(0.2)
+        rewind_wall_clock!(wt, 20)
         _update!(wt, integrator)
-        t2 = time()
         @test wt.n_calls[] == 4
-        @test wt.∑Δt_wall[] ≈ ((1.5 / 2) + 1) * (t2 - t1) atol = 0.1
+        @test wt.∑Δt_wall[] ≈ 1.5 * 10 + 20 rtol = 0.1
         @test wt.t_simulation_last[] == 8.0
     end
 
@@ -99,12 +98,10 @@ import ClimaUtilities.OnlineLogging:
                 t = 6.0,
                 step = 6,
             )
-            t1 = time()
-            sleep(0.1)
+            rewind_wall_clock!(wt, 10)
             _update!(wt, integrator)
-            t2 = time()
             @test wt.n_calls[] == 3
-            @test wt.∑Δt_wall[] ≈ 6 * (t2 - t1) atol = 0.075
+            @test wt.∑Δt_wall[] ≈ 6 * 10 rtol = 0.1
         end
     end
 
@@ -135,7 +132,7 @@ import ClimaUtilities.OnlineLogging:
         dt = 3600.0
         n_steps = 32
         tf = n_steps * dt
-        delay_s = 0.2
+        delay_s = 1.2
         reporting_times = (1, 2, 8, 16)
         Logging.with_logger(Logging.SimpleLogger(io)) do
             for step in 1:(n_steps / 2.0)
@@ -146,7 +143,7 @@ import ClimaUtilities.OnlineLogging:
                     step = step,
                 )
                 step in reporting_times && report_walltime(wt, integrator)
-                sleep(delay_s)
+                rewind_wall_clock!(wt, delay_s)
             end
         end
         output_string = String(take!(io))
