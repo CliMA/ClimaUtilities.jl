@@ -26,6 +26,16 @@ import ClimaUtilities.OnlineLogging:
         @test wt.first_update_after_t_simulation == -Inf
     end
 
+    # Bracket each `_update!` call so bounds include any compilation or
+    # scheduling pause between updates; allow `wall_tol` for clock jitter.
+    function timed_update!(wt, integrator)
+        t_before = time()
+        _update!(wt, integrator)
+        t_after = time()
+        return (t_before, t_after)
+    end
+    wall_tol = 1e-3
+
     @testset "_update! with default args" begin
         # First call
         wt = WallTimeInfo()
@@ -41,7 +51,7 @@ import ClimaUtilities.OnlineLogging:
         @test wt.t_simulation_last[] == 1.0
 
         # Second call (should not record measurement)
-        _update!(wt, integrator)
+        t2_before, t2_after = timed_update!(wt, integrator)
         # Third call (update compensates for un-timed steps)
         integrator = MockIntegrator(;
             sol = (; prob = (; tspan = (0.0, 10.0))),
@@ -49,12 +59,13 @@ import ClimaUtilities.OnlineLogging:
             t = 3.0,
             step = 3,
         )
-        t1 = time()
         sleep(0.1)
-        _update!(wt, integrator)
-        t2 = time()
+        t3_before, t3_after = timed_update!(wt, integrator)
+        sum3 = wt.∑Δt_wall[]
         @test wt.n_calls[] == 3
-        @test wt.∑Δt_wall[] ≈ 1.5 * (t2 - t1) atol = 0.075
+        @test 1.5 * (t3_before - t2_after - wall_tol) <=
+              sum3 <=
+              1.5 * (t3_after - t2_before + wall_tol)
         @test wt.t_simulation_last[] == 3.0
 
         # Fourth call (normal update)
@@ -64,12 +75,12 @@ import ClimaUtilities.OnlineLogging:
             t = 8.0,
             step = 8,
         )
-        t1 = time()
         sleep(0.2)
-        _update!(wt, integrator)
-        t2 = time()
+        t4_before, t4_after = timed_update!(wt, integrator)
         @test wt.n_calls[] == 4
-        @test wt.∑Δt_wall[] ≈ ((1.5 / 2) + 1) * (t2 - t1) atol = 0.1
+        @test t4_before - t3_after - wall_tol <=
+              wt.∑Δt_wall[] - sum3 <=
+              t4_after - t3_before + wall_tol
         @test wt.t_simulation_last[] == 8.0
     end
 
@@ -89,7 +100,7 @@ import ClimaUtilities.OnlineLogging:
                 step = 5,
             )
             _update!(wt, integrator)
-            _update!(wt, integrator)
+            t2_before, t2_after = timed_update!(wt, integrator)
             @test wt.n_calls[] == 2
             @test iszero(wt.∑Δt_wall[])
             # Third call (update compensates for un-timed steps)
@@ -99,12 +110,12 @@ import ClimaUtilities.OnlineLogging:
                 t = 6.0,
                 step = 6,
             )
-            t1 = time()
             sleep(0.1)
-            _update!(wt, integrator)
-            t2 = time()
+            t3_before, t3_after = timed_update!(wt, integrator)
             @test wt.n_calls[] == 3
-            @test wt.∑Δt_wall[] ≈ 6 * (t2 - t1) atol = 0.075
+            @test 6 * (t3_before - t2_after - wall_tol) <=
+                  wt.∑Δt_wall[] <=
+                  6 * (t3_after - t2_before + wall_tol)
         end
     end
 
