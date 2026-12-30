@@ -639,3 +639,274 @@ end
         @test original_min <= regridded_min
     end
 end
+
+@testset "AreaWeightedRegridder" begin
+    (; AreaWeightedRegridder, regrid) = Regridders
+    lon, lat = -157.5:45:157.5, -60.0:60:60
+    source = (lon, lat)
+
+    @testset "Overlaps and total variance ($FT)" for FT in (Float32, Float64)
+        target = (lon .+ 11.25, lat)
+        values = zeros(FT, 8, 3)
+        values[1, :] .= 5
+        weights = ones(FT, 8, 3)
+        weights[end, :] .= 0.5
+        variances = fill(FT(4), 8, 3)
+        variances[1, :] .= 9
+
+        # [146.25°, 191.25°] overlaps the last and first cells 3:1.
+        # With half coverage in the last cell, their weights are 3:2.
+        reg = AreaWeightedRegridder(target; weights)
+        means = regrid(reg, values, source)
+        @test means isa Matrix{Float64}
+        @test means[end, 2] ≈ 2
+        strict = AreaWeightedRegridder(target; weights, min_coverage = 0.7)
+        @test_throws ArgumentError regrid(strict, values, source)
+
+        # Within and between variances are both 6. A large common offset
+        # exposes cancellation in a difference of raw second moments.
+        values .+= FT === Float32 ? FT(2^20) : FT(2^40)
+        data = (; values, variances, weights)
+        pooled = AreaWeightedRegridder(target; statistic = :std)
+        @test regrid(pooled, data, source)[end, 2] ≈ sqrt(12)
+        fine = AreaWeightedRegridder(
+            (-168.75:22.5:168.75, -75:30:75);
+            statistic = :std,
+        )
+        @test regrid(fine, data, source)[1, 1] ≈ 3
+    end
+
+    @testset "Full longitude and spherical area" begin
+        # The cut at 11.25° splits one source cell into two pieces.
+        reg = AreaWeightedRegridder(([-168.75], [-45.0, 45.0]))
+        values = zeros(8, 3)
+        values[5, :] .= 8
+        @test regrid(reg, values, source) ≈ ones(1, 2)
+        # Polar half cells extend from ±45° to the poles.
+        values .= 1
+        values[:, 2] .= 0
+        @test regrid(reg, values, (lon, -90:90:90)) ≈ fill(1 - sind(45), 1, 2)
+    end
+
+    @testset "Descending latitude" begin
+        # All inputs vary with latitude, so an unflipped one changes the result.
+        values = [i + 10.0 * j^2 for i in 1:8, j in 1:3]
+        weights = [0.2 * j for i in 1:8, j in 1:3]
+        variances = [i * j / 2 for i in 1:8, j in 1:3]
+        flip(a) = reverse(a; dims = 2)
+        flipped = (lon, reverse(lat))
+        kwargs = (; statistic = :std)
+        up = AreaWeightedRegridder((lon, [-45.0, 45.0]); weights, kwargs...)
+        down = AreaWeightedRegridder(
+            (lon, [45.0, -45.0]);
+            weights = flip(weights),
+            kwargs...,
+        )
+        expected = regrid(up, (; values, variances), source)
+        @test !(expected ≈ flip(expected))
+        data = (; values = flip(values), variances = flip(variances))
+        @test regrid(down, data, flipped) == flip(expected)
+    end
+
+    @testset "Missing pixels and fallback" begin
+        values = Union{Missing, Float64}[1, NaN, 9, 9, 5, 9, 9, missing]
+        data = repeat(values, 1, 3)
+        weights = falses(8, 3)
+        weights[[1, 2, 5, 8], 2] .= true
+        globe =
+            AreaWeightedRegridder(([0.0], [0.0]); weights, fallback = :nearest)
+        @test only(regrid(globe, data, source)) ≈ 3
+        @test_throws ArgumentError regrid(globe, fill(NaN, 8, 3), source)
+        # The last column wraps to the first; ties select the first donor.
+        nearest = AreaWeightedRegridder(source; weights, fallback = :nearest)
+        expected = [1, 1, 1, 5, 5, 5, 1, 1]
+        @test regrid(nearest, data, source) == repeat(expected, 1, 3)
+        center = AreaWeightedRegridder(source; weights, fallback = :center)
+        selected = zeros(8, 3)
+        selected[[1, 5], 2] .= (1, 5)
+        @test regrid(center, data, source) == selected
+
+        # An empty footprint straddles the edge between pixels 4 and 5.
+        # The nearest source switches sides outside the 0.001-pixel tie band.
+        samples = fill(NaN, 8, 3)
+        samples[3, :] .= 3
+        samples[6, :] .= 6
+        for (offset, expected) in ((0.0, 6), (-0.0005, 6), (-0.002, 3))
+            target = (lon .+ 45 * (0.5 + offset), lat)
+            reg = AreaWeightedRegridder(target; fallback = :nearest)
+            @test regrid(reg, samples, source)[4, 2] == expected
+        end
+    end
+
+    @testset "Input validation" begin
+        reg = AreaWeightedRegridder(source)
+        values = ones(8, 3)
+        @test_throws ArgumentError regrid(reg, values, (reverse(lon), lat))
+        @test_throws ArgumentError regrid(
+            reg,
+            values,
+            (lon, [-60, missing, 60]),
+        )
+        @test_throws ArgumentError regrid(
+            reg,
+            (; values, weight = values),
+            source,
+        )
+        @test_throws ArgumentError regrid(reg, (; variance = values), source)
+        @test regrid(reg, (; values, variances = fill(NaN, 8, 3)), source) ==
+              values
+        @test_throws ArgumentError regrid(reg, values, (lon, [-60, 1, 60]))
+        @test_throws DimensionMismatch regrid(reg, zeros(3, 8), source)
+        @test_throws DimensionMismatch regrid(
+            reg,
+            (; values, variances = zeros(1, 1)),
+            source,
+        )
+        @test_throws ArgumentError regrid(
+            reg,
+            (; values, weights = fill(1.1, 8, 3)),
+            source,
+        )
+        @test_throws ArgumentError regrid(
+            AreaWeightedRegridder(source; statistic = :std),
+            (; values, variances = -values),
+            source,
+        )
+        @test_throws ArgumentError AreaWeightedRegridder(
+            source;
+            statistic = :sum,
+        )
+    end
+
+    @testset "Caps and SpaceVaryingInput ($FT)" for FT in (Float32, Float64)
+        local_context = ClimaComms.SingletonCommsContext(ClimaComms.device())
+        space = make_spherical_space(FT; context = local_context).horizontal
+        coords = ClimaCore.Fields.coordinate_field(space)
+        λ, φ = Array(parent(coords.long)), Array(parent(coords.lat))
+        seam = (abs.(λ) .== 180) .& iszero.(φ)
+        @test any(seam) && any(φ .== 90) && any(φ .== -90)
+
+        # The cap at the dateline overlaps equal parts of two coarse cells
+        # but contains neither center. Between-cell variance is 4.
+        values = zeros(FT, 8, 3)
+        values[1, :] .= 4
+        field = regrid(
+            AreaWeightedRegridder(space; fallback = :center),
+            values,
+            source,
+        )
+        @test all(≈(2), Array(parent(field))[seam])
+        kwargs = (; statistic = :std, fallback = :center)
+        spread = AreaWeightedRegridder(space; kwargs...)
+        data = (; values, variances = fill(FT(9), 8, 3))
+        field = regrid(spread, data, source)
+        @test all(≈(sqrt(FT(13))), Array(parent(field))[seam])
+        # A cap smaller than the row spacing can miss every row center.
+        plain = AreaWeightedRegridder(space)
+        @test all(==(1), Array(parent(regrid(plain, ones(8, 3), source))))
+        data = (; values = ones(8, 3), variances = fill(9.0, 8, 3))
+        @test all(≈(3), Array(parent(regrid(spread, data, source))))
+        # Even an odd number of longitude cells covers a complete pole row.
+        polar_lon = range(-180 + 180 / 169, step = 360 / 169, length = 169)
+        polar = zeros(169, 180)
+        polar[85, end] = 169
+        pole = regrid(plain, polar, (polar_lon, -89.5:89.5))
+        polar[:, end] .= 1
+        expected = regrid(plain, polar, (polar_lon, -89.5:89.5))
+        @test Array(parent(pole))[φ .== 90] ≈ Array(parent(expected))[φ .== 90]
+
+        # Roundoff puts the last of 92 rows past 90°. With seven quadrature
+        # points, caps of the nodes next to the pole contain it.
+        fine = ClimaCore.CommonSpaces.CubedSphereSpace(
+            FT;
+            radius = 128,
+            n_quad_points = 7,
+            h_elem = 2,
+            context = local_context,
+        )
+        rows = (0:2:358, range(-90, 90, length = 92))
+        north = zeros(180, 92)
+        north[:, end] .= 1
+        caps = AreaWeightedRegridder(fine)
+        lats = Array(parent(ClimaCore.Fields.coordinate_field(fine).lat))
+        beside = 86 .< lats .< 87
+        @test any(beside)
+        @test all(>(0), Array(parent(regrid(caps, north, rows)))[beside])
+
+        mktempdir() do dir
+            path = joinpath(dir, "moments.nc")
+            means = zeros(FT, 360, 180)
+            fractions = zeros(FT, 360, 180)
+            # Between-cell variance is 3 at the seam, 16 at the north pole.
+            means[1, 91] = 4
+            fractions[[1, 360], 91] .= (0.75, 0.25)
+            means[50, end] = 8
+            fractions[[50, 230], end] .= 1
+            NCDatasets.NCDataset(path, "c") do ds
+                dims = ("lon", "lat")
+                NCDatasets.defVar(ds, "lon", collect(-179.5:179.5), ("lon",))
+                NCDatasets.defVar(ds, "lat", collect(-89.5:89.5), ("lat",))
+                NCDatasets.defVar(ds, "mean", means, dims)
+                NCDatasets.defVar(ds, "var", fill(FT(9), size(means)), dims)
+                NCDatasets.defVar(ds, "frac", fractions, dims)
+            end
+            (; SpaceVaryingInput) = ClimaUtilities.SpaceVaryingInputs
+            ext =
+                Base.get_extension(ClimaUtilities, :ClimaUtilitiesNCDatasetsExt)
+            open_ncfiles = ext.NCFileReaderExt.OPEN_NCFILES
+            field = SpaceVaryingInput(
+                path,
+                ["mean", "var", "frac"],
+                space;
+                regridder_type = :AreaWeightedRegridder,
+                regridder_kwargs = kwargs,
+                compose_function = (values, variances, weights) ->
+                    (; values, variances, weights),
+            )
+            @test !haskey(open_ncfiles, [path])
+            @test eltype(field) == FT
+            @test axes(field) == space
+            σ = Array(parent(field))
+            @test all(≈(sqrt(FT(12))), σ[seam])
+            @test all(≈(5), σ[φ .== 90])
+            @test all(iszero, σ[φ .== -90])
+
+            # One reader supplies both uses of the variance map.
+            repeated = SpaceVaryingInput(
+                path,
+                ["var", "mean", "var"],
+                space;
+                regridder_type = :AreaWeightedRegridder,
+                compose_function = (a, b, c) -> a .+ c,
+            )
+            @test all(==(FT(18)), Array(parent(repeated)))
+            @test !haskey(open_ncfiles, [path])
+
+            # Readers are keyed by name, so one name cannot span two files.
+            other = joinpath(dir, "other.nc")
+            cp(path, other)
+            @test_throws ErrorException SpaceVaryingInput(
+                [path, other],
+                ["mean", "mean"],
+                space;
+                regridder_type = :AreaWeightedRegridder,
+                compose_function = +,
+            )
+
+            # Both construction and snapshot failures release the file.
+            for (bad_kwargs, err) in (
+                ((; statistic = :invalid), ArgumentError),
+                ((; weights = ones(1, 1)), DimensionMismatch),
+            )
+                @test_throws err SpaceVaryingInput(
+                    path,
+                    "mean",
+                    space;
+                    regridder_type = :AreaWeightedRegridder,
+                    regridder_kwargs = bad_kwargs,
+                )
+                @test !haskey(open_ncfiles, [path])
+            end
+        end
+    end
+end

@@ -178,8 +178,8 @@ Time/date information will be ignored for static input files. (They are still se
 everything more type stable.)
 
 - `start_date`: Calendar date corresponding to the start of the simulation.
-- `regridder_type`: What type of regridding to perform. Currently, the ones implemented are
-                    `:TempestRegridder` (using `TempestRemap`) and
+- `regridder_type`: Choose `:AreaWeightedRegridder` for local statistics on
+                    global longitude-latitude maps, `:TempestRegridder` or
                     `:InterpolationsRegridder` (using `Interpolations.jl`). `TempestRemap`
                     regrids everything ahead of time and saves the result to HDF5 files.
                     `Interpolations.jl` is online and GPU compatible but not conservative.
@@ -191,12 +191,10 @@ everything more type stable.)
                       It can be a NamedTuple, or a Dictionary that maps Symbols to values.
 - `file_reader_kwargs`: Additional keywords to be passed to the constructor of the file reader.
                         It can be a NamedTuple, or a Dictionary that maps Symbols to values.
-- `compose_function`: Function to combine multiple input variables into a single data
-                      variable. The default, to be used in the case of one input variable,
-                      is the identity. The compose function has to take N arguments, where
-                      N is the number of variables in `varnames`, and return a scalar.
-                      The order of the arguments in `compose_function` has to match the order
-                      of `varnames`. This function will be broadcasted to data read from file.
+- `compose_function`: Receives source arrays in `varnames` order and returns
+  the input to the regridder. By default, this is `identity` for one map.
+  For `:AreaWeightedRegridder` it can return a named tuple of `values`,
+  `weights` and `variances`.
 """
 function DataHandling.DataHandler(
     file_paths,
@@ -283,13 +281,54 @@ function DataHandling.DataHandler(
     # Now, we have a list of lists, where file_paths[i] is the list of files that define the
     # temporal evolution of varnames[i]
 
-    # Construct the file readers, which deals with ingesting data and is possibly
-    # buffered/cached, for each variable
-    file_readers = Dict(
-        varname => NCFileReader(paths, varname; file_reader_kwargs...) for
-        (paths, varname) in zip(file_paths, varnames)
-    )
+    # A missing companion variable or an invalid regridder can fail after
+    # earlier readers registered the shared file. Transfer ownership only
+    # once all variables and the regridder are ready.
+    # A composition can use the same variable more than once. Open one
+    # reader per name and preserve argument order in `varnames`.
+    paths_by_name = Dict(zip(varnames, file_paths))
+    all(
+        paths_by_name[v] == paths for (v, paths) in zip(varnames, file_paths)
+    ) || error("Cannot read the same variable name from different files")
+    opened = AbstractFileReader[]
+    try
+        readers = map(unique(varnames)) do varname
+            reader = NCFileReader(
+                paths_by_name[varname],
+                varname;
+                file_reader_kwargs...,
+            )
+            push!(opened, reader)
+            return varname => reader
+        end
+        return _build_handler(
+            Dict(readers),
+            file_paths,
+            varnames,
+            target_space,
+            start_date,
+            regridder_type,
+            regridder_kwargs,
+            cache_max_size,
+            compose_function,
+        )
+    catch
+        foreach(close, opened)
+        rethrow()
+    end
+end
 
+function _build_handler(
+    file_readers,
+    file_paths,
+    varnames,
+    target_space,
+    start_date,
+    regridder_type,
+    regridder_kwargs,
+    cache_max_size,
+    compose_function,
+)
     # Verify that the spatial dimensions are the same for each variable
     @assert length(
         Set(file_reader.dimensions for file_reader in values(file_readers)),
@@ -334,6 +373,15 @@ function DataHandling.DataHandler(
         # are two firsts in file_paths because we now have a list of lists)
         regridder_args =
             (target_space, first(varnames), first(first(file_paths)))
+    elseif regridder_type == :AreaWeightedRegridder
+        for reader in values(file_readers)
+            names = lowercase.(reader.dim_names)
+            length(names) == 2 &&
+            names[1] in ("lon", "longitude") &&
+            names[2] in ("lat", "latitude") ||
+                throw(ArgumentError("Expected longitude, latitude dimensions"))
+        end
+        regridder_args = (target_space,)
     elseif regridder_type == :InterpolationsRegridder
         # Check if the dimensions are monotonically increasing or decreasing
         # if monotonically decreasing, we need to reverse the data before regridding
@@ -377,8 +425,8 @@ function DataHandling.DataHandler(
     # Preallocate space for each variable to be read
     one_date = isempty(available_dates) ? () : (first(available_dates),)
     preallocated_read_data = Dict(
-        varname => read(file_readers[varname], one_date...) for
-        varname in varnames
+        varname => read(reader, one_date...) for
+        (varname, reader) in file_readers
     )
 
     return DataHandler(
@@ -600,20 +648,18 @@ function DataHandling.regridded_snapshot(
     return get!(data_handler._cached_regridded_fields, date) do
         if regridder_type == :TempestRegridder
             if length(data_handler.file_readers) > 1
-                error(
-                    "TempestRegridder does not support multiple input variables. Please use InterpolationsRegridder.",
-                )
+                error("TempestRegridder expects a single input variable.")
             else
                 regrid_args = (date,)
             end
-        elseif regridder_type == :InterpolationsRegridder
+        elseif regridder_type in
+               (:InterpolationsRegridder, :AreaWeightedRegridder)
 
-            # Read input data from each file, maintaining order, and apply composing function
-            # In the case of a single input variable, it will remain unchanged
-            for varname in varnames
+            # Read each input once, then compose in the requested order.
+            for (varname, reader) in data_handler.file_readers
                 read!(
                     data_handler.preallocated_read_data[varname],
-                    data_handler.file_readers[varname],
+                    reader,
                     date,
                 )
             end

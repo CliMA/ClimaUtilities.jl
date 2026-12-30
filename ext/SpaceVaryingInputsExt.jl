@@ -152,17 +152,21 @@ function SpaceVaryingInputs.SpaceVaryingInput(
     file_reader_kwargs = (),
     compose_function = identity,
 )
-    return SpaceVaryingInputs.SpaceVaryingInput(
-        DataHandler(
-            file_paths,
-            varnames,
-            target_space;
-            regridder_type,
-            regridder_kwargs,
-            file_reader_kwargs,
-            compose_function,
-        ),
+    handler = DataHandler(
+        file_paths,
+        varnames,
+        target_space;
+        regridder_type,
+        regridder_kwargs,
+        file_reader_kwargs,
+        compose_function,
     )
+    # Only the file-based overload owns the readers for this snapshot.
+    try
+        return SpaceVaryingInputs.SpaceVaryingInput(handler)
+    finally
+        close(handler)
+    end
 end
 
 

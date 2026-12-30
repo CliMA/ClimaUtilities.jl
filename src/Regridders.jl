@@ -4,8 +4,8 @@
 The `Regridders` module implement structs and functions to remap datasets to simulation
 grids.
 
-Currently, the schemes implemented are `TempestRegridder`, which uses
-`ClimaCoreTempestRemap`, and `InterpolationsRegridder`, which uses `Interpolations.jl`.
+Use `TempestRegridder` for conservative remapping, `InterpolationsRegridder`
+for point interpolation, or `AreaWeightedRegridder` for local statistics.
 
 The key function exposed by `Regridders` is the `regrid` method.
 """
@@ -20,6 +20,8 @@ abstract type AbstractRegridder end
 function TempestRegridder end
 
 function InterpolationsRegridder end
+
+function AreaWeightedRegridder end
 
 function regrid end
 
@@ -59,7 +61,8 @@ end
 
 extension_fns = [
     :ClimaCoreTempestRemap => [:TempestRegridder, :regrid],
-    :ClimaCore => [:InterpolationsRegridder, :regrid],
+    :ClimaCore =>
+        [:InterpolationsRegridder, :AreaWeightedRegridder, :regrid],
     :Interpolations => [:InterpolationsRegridder, :regrid],
 ]
 
