@@ -4,6 +4,23 @@ ClimaUtilities.jl Release Notes
 main
 ------
 
+v0.1.37
+------
+
+### Features
+
+- [#268](https://github.com/CliMA/ClimaUtilities.jl/pull/268) Added
+  `AreaWeightedRegridder` for masked means and pooled standard deviations of
+  global longitude-latitude data, including `SpaceVaryingInput`. Latitude may
+  be ascending or descending.
+
+### Bug fixes
+
+- [#268](https://github.com/CliMA/ClimaUtilities.jl/pull/268) Released NetCDF
+  readers after file-based `SpaceVaryingInput` calls and on `DataHandler`
+  construction errors. Repeated variables share one reader; reading one
+  variable name from different files raises an error.
+
 v0.1.36
 ------
 ### Features

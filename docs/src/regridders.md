@@ -4,7 +4,8 @@ Simulations often need to import external data directly onto the computational
 grid. The `Regridders` module implements different schemes to accomplish this
 goal.
 
-Currently, `Regridders` comes with two implementations:
+`Regridders` provides three schemes:
+
 1. `TempestRegridder` uses
    [TempestRemap](https://github.com/ClimateGlobalChange/tempestremap) (through
    `ClimaCoreTempestRemap`) to perform conservative interpolation onto lat-long
@@ -14,6 +15,8 @@ Currently, `Regridders` comes with two implementations:
    [Interpolations.jl](https://github.com/JuliaMath/Interpolations.jl) to
    perform non-conservative linear interpolation onto lat-long(-z) and x-y-z grids.
    `InterpolationsRegridder` works directly with data.
+3. `AreaWeightedRegridder` computes local means or standard deviations from
+   valid source pixels, including masks and fractional coverage.
 
 !!! note
 
@@ -26,6 +29,74 @@ Currently, `Regridders` comes with two implementations:
 If a regridder type is not specified by the user, and multiple are available,
 the `InterpolationsRegridder` will be used by default. At least one regridder
 extension must be loaded to be able to use regridding.
+
+## Area-weighted statistics
+
+Use `:AreaWeightedRegridder` explicitly to summarize a map over the area
+represented by a node. Loading `ClimaCore` enables the regridder. For
+example, to exclude water pixels and fill empty footprints from nearby land:
+
+```julia
+import ClimaCore, NCDatasets
+using ClimaUtilities.SpaceVaryingInputs: SpaceVaryingInput
+
+height = SpaceVaryingInput(
+    path, "height", space;
+    regridder_type = :AreaWeightedRegridder,
+    regridder_kwargs = (; weights = land_mask, fallback = :nearest),
+)
+```
+
+`land_mask` is a Boolean matrix on the **source** grid. The target space's
+mask does not identify invalid source pixels. Inactive target nodes are
+skipped and set to zero. If valid area fractions and within-pixel
+variances are in the same file, pass them in source order:
+
+```julia
+spread = SpaceVaryingInput(
+    path, ["mean", "variance", "fraction"], space;
+    regridder_type = :AreaWeightedRegridder,
+    regridder_kwargs = (; statistic = :std, fallback = :center),
+    compose_function = (values, variances, weights) ->
+        (; values, variances, weights),
+)
+```
+
+The variance combines the mean of the within-pixel variances with the
+variance of the pixel means. Both use overlap area times valid fraction.
+Omit `variances` to compute the spread of the pixel means alone. The
+`:mean` statistic ignores within-pixel variances. Missing and nonfinite
+samples in the inputs to the chosen statistic receive zero weight. Empty
+footprints raise an error by default. `:center` returns the enclosing
+pixel's statistic (zero for an invalid pixel); `:nearest` uses the
+closest valid pixel in horizontal and vertical grid steps from the
+enclosing pixel, wrapping in longitude. For empty footprints, centers
+within 0.001 pixel of an edge select the pixel to the east or north to
+stabilize ties across coordinate precisions. Column-major order breaks
+ties between equally distant donors. `min_coverage` rejects footprints at or
+below a specified valid fraction (default `1e-12` to ignore roundoff-sized
+slivers near a mask boundary). If a cap is small enough to miss every row
+center, the enclosing pixel supplies the value when valid.
+
+Source matrices have regularly spaced global longitude and latitude axes in
+degrees. Longitude is ascending and periodic with no duplicate endpoint.
+Latitude may be ascending or descending, and its centers may include both
+poles as half cells. Weights and variances use the same axis order. For a
+mask on a different grid, regrid it to the data axes first:
+
+```julia
+import ClimaCore, ClimaUtilities.Regridders
+regridder = Regridders.AreaWeightedRegridder((data_lon, data_lat))
+fraction = Regridders.regrid(regridder, mask, (mask_lon, mask_lat))
+```
+
+Regular grids and rectilinear spaces use spherical box overlap at the mean
+node spacing. Cubed-sphere caps have the mean nodal area. Each row is
+sampled at its center latitude and weighted by its longitude overlap with
+the cap. A point samples the enclosing pixel. These local footprints can
+overlap; use Tempest for conservative remapping. Each rank processes the
+source on the CPU in `Float64` and copies the result to the target device
+and precision.
 
 ## [`TempestRegridder`](@id tempest_regridder)
 
@@ -111,14 +182,15 @@ dimensions = (lon, lat)
 
 data = rand((length(lon), length(lat)))
 
-interpolated_data = Regridders.InterpolationsRegridder(reg, data, dimensions)
-interpolated_2data = Regridders.InterpolationsRegridder(reg, 2 .* data, dimensions)
+interpolated_data = Regridders.regrid(reg, data, dimensions)
+interpolated_2data = Regridders.regrid(reg, 2 .* data, dimensions)
 ```
 
 ## API
 
 ```@docs
 ClimaUtilities.Regridders.TempestRegridder
+ClimaUtilities.Regridders.AreaWeightedRegridder
 ClimaUtilities.Regridders.InterpolationsRegridder
 ClimaUtilities.Regridders.regrid
 ```
