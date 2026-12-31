@@ -4,6 +4,9 @@ ClimaUtilities.jl Release Notes
 main
 ------
 
+v0.1.37
+------
+
 ### Features
 
 - [#268](https://github.com/CliMA/ClimaUtilities.jl/pull/268) Added
